@@ -3,6 +3,7 @@ module github.com/ivanvanderbyl/sentry-agent
 go 1.25.0
 
 require (
+	github.com/urfave/cli/v3 v3.6.2
 	google.golang.org/adk v0.5.0
 	google.golang.org/genai v1.47.0
 	modernc.org/sqlite v1.46.1

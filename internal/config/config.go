@@ -36,7 +36,17 @@ type Config struct {
 	SandboxDir string
 }
 
+// Load loads config for serve mode (all services required).
 func Load() (*Config, error) {
+	return load(false)
+}
+
+// LoadForCLI loads config for CLI mode (Slack is optional).
+func LoadForCLI() (*Config, error) {
+	return load(true)
+}
+
+func load(cliMode bool) (*Config, error) {
 	c := &Config{
 		Port:        envOr("PORT", "8080"),
 		GeminiModel: envOr("GEMINI_MODEL", "gemini-2.5-flash"),
@@ -45,13 +55,16 @@ func Load() (*Config, error) {
 	}
 
 	required := map[string]*string{
-		"SENTRY_AUTH_TOKEN":    &c.SentryAuthToken,
-		"SENTRY_ORG":          &c.SentryOrg,
-		"GITHUB_TOKEN":        &c.GitHubToken,
-		"GITHUB_OWNER":        &c.GitHubOwner,
-		"SLACK_BOT_TOKEN":     &c.SlackBotToken,
-		"SLACK_CHANNEL":       &c.SlackChannel,
-		"GEMINI_API_KEY":      &c.GeminiAPIKey,
+		"SENTRY_AUTH_TOKEN": &c.SentryAuthToken,
+		"SENTRY_ORG":       &c.SentryOrg,
+		"GEMINI_API_KEY":   &c.GeminiAPIKey,
+	}
+
+	if !cliMode {
+		required["GITHUB_TOKEN"] = &c.GitHubToken
+		required["GITHUB_OWNER"] = &c.GitHubOwner
+		required["SLACK_BOT_TOKEN"] = &c.SlackBotToken
+		required["SLACK_CHANNEL"] = &c.SlackChannel
 	}
 
 	var missing []string
@@ -73,6 +86,12 @@ func Load() (*Config, error) {
 	c.SentryWebhookSecret = os.Getenv("SENTRY_WEBHOOK_SECRET")
 	c.GitHubBaseURL = os.Getenv("GITHUB_BASE_URL")
 	c.SlackSigningSecret = os.Getenv("SLACK_SIGNING_SECRET")
+	if cliMode {
+		c.GitHubToken = os.Getenv("GITHUB_TOKEN")
+		c.GitHubOwner = os.Getenv("GITHUB_OWNER")
+		c.SlackBotToken = os.Getenv("SLACK_BOT_TOKEN")
+		c.SlackChannel = os.Getenv("SLACK_CHANNEL")
+	}
 
 	return c, nil
 }

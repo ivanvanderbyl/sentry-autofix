@@ -116,6 +116,9 @@ type SearchCodeGitHubOutput struct {
 
 func SearchCodeGitHub(deps *Dependencies) func(tool.Context, SearchCodeGitHubInput) (SearchCodeGitHubOutput, error) {
 	return func(ctx tool.Context, in SearchCodeGitHubInput) (SearchCodeGitHubOutput, error) {
+		if deps.GitHub == nil {
+			return SearchCodeGitHubOutput{}, fmt.Errorf("GitHub token not configured — use search_code on the local sandbox instead")
+		}
 		result, err := deps.GitHub.SearchCode(ctx, in.Repo, in.Query)
 		if err != nil {
 			return SearchCodeGitHubOutput{}, err
@@ -217,6 +220,9 @@ type ReadFileFromRepoInput struct {
 
 func ReadFileFromRepo(deps *Dependencies) func(tool.Context, ReadFileFromRepoInput) (ReadFileOutput, error) {
 	return func(ctx tool.Context, in ReadFileFromRepoInput) (ReadFileOutput, error) {
+		if deps.GitHub == nil {
+			return ReadFileOutput{}, fmt.Errorf("GitHub token not configured — use read_file on the local sandbox instead")
+		}
 		fc, err := deps.GitHub.GetFileContent(ctx, in.Repo, in.Path, in.Ref)
 		if err != nil {
 			return ReadFileOutput{}, err
@@ -245,6 +251,12 @@ func CommitAndPush(deps *Dependencies) func(tool.Context, CommitAndPushInput) (C
 		}
 		if err := deps.Sandbox.Commit(ctx, in.Message); err != nil {
 			return CommitAndPushOutput{}, err
+		}
+		if !deps.Sandbox.HasToken() {
+			return CommitAndPushOutput{
+				Success: true,
+				Message: fmt.Sprintf("Changes committed locally at %s (no GitHub token — push skipped)", deps.Sandbox.Dir()),
+			}, nil
 		}
 		if err := deps.Sandbox.Push(ctx); err != nil {
 			return CommitAndPushOutput{}, err
@@ -287,6 +299,9 @@ type CreatePROutput struct {
 
 func CreatePR(deps *Dependencies) func(tool.Context, CreatePRInput) (CreatePROutput, error) {
 	return func(ctx tool.Context, in CreatePRInput) (CreatePROutput, error) {
+		if deps.GitHub == nil {
+			return CreatePROutput{}, fmt.Errorf("GitHub token not configured — push the branch and open a PR manually")
+		}
 		pr, err := deps.GitHub.CreatePR(ctx, in.Repo, &gh.CreatePRRequest{
 			Title: in.Title,
 			Head:  in.Branch,
@@ -314,6 +329,9 @@ type SlackPostOutput struct {
 
 func SlackPost(deps *Dependencies) func(tool.Context, SlackPostInput) (SlackPostOutput, error) {
 	return func(ctx tool.Context, in SlackPostInput) (SlackPostOutput, error) {
+		if deps.Slack == nil {
+			return SlackPostOutput{Success: true, ThreadTS: "cli-mode"}, nil
+		}
 		var resp *slack.MessageResponse
 		var err error
 		if in.ThreadTS != "" {

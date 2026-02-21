@@ -26,14 +26,23 @@ import (
 
 const appName = "sentry-agent"
 
+// EventHandler is called for each event emitted by the pipeline.
+type EventHandler func(event *session.Event)
+
 // Pipeline is the main agent pipeline that processes Sentry issues.
 type Pipeline struct {
-	runner     *runner.Runner
-	sessSvc    session.Service
-	deps       *tools.Dependencies
-	cfg        *config.Config
-	logger     *slog.Logger
-	sandboxCfg sandbox.Config
+	runner       *runner.Runner
+	sessSvc      session.Service
+	deps         *tools.Dependencies
+	cfg          *config.Config
+	logger       *slog.Logger
+	sandboxCfg   sandbox.Config
+	eventHandler EventHandler
+}
+
+// SetEventHandler sets a callback that receives each pipeline event.
+func (p *Pipeline) SetEventHandler(h EventHandler) {
+	p.eventHandler = h
 }
 
 // NewPipeline creates the full agent pipeline.
@@ -364,16 +373,24 @@ func (p *Pipeline) ProcessIssue(ctx context.Context, issueID, projectSlug, repo 
 	p.deps.Sandbox = sb
 
 	// Get the default branch info
-	baseBranch, _, err := p.deps.GitHub.GetDefaultBranch(ctx, repo)
-	if err != nil {
-		return fmt.Errorf("getting default branch: %w", err)
+	var baseBranch string
+	if p.deps.GitHub != nil {
+		var err error
+		baseBranch, _, err = p.deps.GitHub.GetDefaultBranch(ctx, repo)
+		if err != nil {
+			return fmt.Errorf("getting default branch: %w", err)
+		}
+	} else {
+		baseBranch = "main"
 	}
 
 	// Clone and set up sandbox
 	if err := sb.Setup(ctx, baseBranch); err != nil {
 		return fmt.Errorf("setting up sandbox: %w", err)
 	}
-	defer sb.Cleanup()
+	if sb.HasToken() {
+		defer sb.Cleanup()
+	}
 
 	// Create a session with initial state
 	sessResp, err := p.sessSvc.Create(ctx, &session.CreateRequest{
@@ -396,14 +413,16 @@ func (p *Pipeline) ProcessIssue(ctx context.Context, issueID, projectSlug, repo 
 		p.logger.Warn("failed to update session ID in tracker", "error", err)
 	}
 
-	// Notify Slack about starting
-	issue, err := p.deps.Sentry.GetIssue(ctx, issueID)
-	if err == nil {
-		threadTS, slackErr := p.deps.Slack.PostNewIssue(ctx, issue.Title, issue.PermalinkURL, projectSlug, issue.Level)
-		if slackErr != nil {
-			p.logger.Warn("failed to post to slack", "error", slackErr)
-		} else {
-			p.deps.Store.UpdateSlackThread(ctx, issueID, threadTS)
+	// Notify Slack about starting (if configured)
+	if p.deps.Slack != nil {
+		issue, err := p.deps.Sentry.GetIssue(ctx, issueID)
+		if err == nil {
+			threadTS, slackErr := p.deps.Slack.PostNewIssue(ctx, issue.Title, issue.PermalinkURL, projectSlug, issue.Level)
+			if slackErr != nil {
+				p.logger.Warn("failed to post to slack", "error", slackErr)
+			} else {
+				p.deps.Store.UpdateSlackThread(ctx, issueID, threadTS)
+			}
 		}
 	}
 
@@ -419,6 +438,10 @@ func (p *Pipeline) ProcessIssue(ctx context.Context, issueID, projectSlug, repo 
 			p.logger.Error("pipeline event error", "error", err)
 			lastErr = err
 			continue
+		}
+
+		if p.eventHandler != nil {
+			p.eventHandler(event)
 		}
 
 		if event.IsFinalResponse() {

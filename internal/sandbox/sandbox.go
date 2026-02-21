@@ -27,7 +27,12 @@ type Config struct {
 
 // New creates a sandbox for a specific repo and branch.
 func New(cfg Config, repo, branch string) *Sandbox {
-	repoURL := fmt.Sprintf("https://x-access-token:%s@github.com/%s/%s.git", cfg.Token, cfg.Owner, repo)
+	var repoURL string
+	if cfg.Token != "" {
+		repoURL = fmt.Sprintf("https://x-access-token:%s@github.com/%s/%s.git", cfg.Token, cfg.Owner, repo)
+	} else {
+		repoURL = fmt.Sprintf("https://github.com/%s/%s.git", cfg.Owner, repo)
+	}
 	return &Sandbox{
 		baseDir: cfg.BaseDir,
 		repoDir: filepath.Join(cfg.BaseDir, repo, branch),
@@ -36,6 +41,16 @@ func New(cfg Config, repo, branch string) *Sandbox {
 		ghToken: cfg.Token,
 		ghOwner: cfg.Owner,
 	}
+}
+
+// HasToken returns true if the sandbox was configured with a GitHub token.
+func (s *Sandbox) HasToken() bool {
+	return s.ghToken != ""
+}
+
+// Dir returns the path to the sandbox working directory.
+func (s *Sandbox) Dir() string {
+	return s.repoDir
 }
 
 // Setup clones the repo and creates the branch.
