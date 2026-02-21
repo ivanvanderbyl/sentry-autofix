@@ -1,0 +1,26 @@
+[Unit]
+Description=Sentry Agent - Autonomous error remediation
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ivanvanderbyl
+Group=ivanvanderbyl
+WorkingDirectory=/home/ivanvanderbyl/work/sentry-agent
+ExecStart=/home/ivanvanderbyl/work/sentry-agent/sentry-agent
+EnvironmentFile=/home/ivanvanderbyl/work/sentry-agent/.env
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+# Security hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/ivanvanderbyl/work/sentry-agent /tmp/sentry-agent-sandbox
+PrivateTmp=no
+
+[Install]
+WantedBy=multi-user.target
