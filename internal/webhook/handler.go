@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	agentpkg "github.com/ivanvanderbyl/sentry-agent/internal/agent"
 	"github.com/ivanvanderbyl/sentry-agent/internal/db"
@@ -160,9 +161,10 @@ func (h *Handler) handleNewIssue(ctx context.Context, issue *sentry.WebhookIssue
 		return
 	}
 
-	// Process asynchronously
+	// Process asynchronously with a timeout to prevent unbounded goroutines.
 	go func() {
-		processCtx := context.Background()
+		processCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
 		if err := h.pipeline.ProcessIssue(processCtx, issue.ID, issue.Project.Slug, repo); err != nil {
 			h.logger.Error("pipeline failed", "issue_id", issue.ID, "error", err)
 			h.store.UpdateStatus(processCtx, issue.ID, db.StatusFailed)
@@ -185,11 +187,36 @@ func (h *Handler) handleRegression(ctx context.Context, issue *sentry.WebhookIss
 	}
 
 	h.store.UpdateStatus(ctx, issue.ID, db.StatusRegressed)
+	h.store.IncrementAttempt(ctx, issue.ID)
 
 	if tracked.SlackThreadTS != "" {
 		issueURL := fmt.Sprintf("https://sentry.io/organizations/default/issues/%s/", issue.ID)
 		h.slackClient.PostRegression(ctx, tracked.SlackThreadTS, issueURL)
 	}
+
+	// Determine the repo and re-run the pipeline with prior context.
+	repo, ok := h.repoMapping[tracked.SentryProjectSlug]
+	if !ok {
+		h.logger.Warn("no repo mapping for regressed issue", "project", tracked.SentryProjectSlug)
+		return
+	}
+
+	h.logger.Info("re-processing regressed issue with prior context",
+		"issue_id", issue.ID,
+		"attempt", tracked.AttemptCount+1,
+	)
+
+	go func() {
+		processCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		if err := h.pipeline.ProcessIssue(processCtx, issue.ID, tracked.SentryProjectSlug, repo); err != nil {
+			h.logger.Error("regression pipeline failed", "issue_id", issue.ID, "error", err)
+			if tracked.SlackThreadTS != "" {
+				h.slackClient.PostStatus(processCtx, tracked.SlackThreadTS,
+					fmt.Sprintf(":x: Regression fix attempt failed: %v", err))
+			}
+		}
+	}()
 }
 
 func (h *Handler) handleGitHub(w http.ResponseWriter, r *http.Request) {

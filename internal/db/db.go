@@ -23,20 +23,24 @@ const (
 )
 
 type TrackedIssue struct {
-	ID              int64
-	SentryIssueID   string
+	ID                int64
+	SentryIssueID     string
 	SentryProjectSlug string
-	Title           string
-	Status          IssueStatus
-	PRNumber        int
-	PRRepo          string
-	PRURL           string
-	SessionID       string
-	SlackThreadTS   string
-	ErrorMessage    string
-	StackTrace      string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	Title             string
+	Status            IssueStatus
+	PRNumber          int
+	PRRepo            string
+	PRURL             string
+	SessionID         string
+	SlackThreadTS     string
+	ErrorMessage      string
+	StackTrace        string
+	TriageOutput      string
+	FixPlan           string
+	FixResult         string
+	AttemptCount      int
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 type Store struct {
@@ -71,13 +75,30 @@ func migrate(db *sql.DB) error {
 			slack_thread_ts TEXT DEFAULT '',
 			error_message TEXT DEFAULT '',
 			stack_trace TEXT DEFAULT '',
+			triage_output TEXT DEFAULT '',
+			fix_plan TEXT DEFAULT '',
+			fix_result TEXT DEFAULT '',
+			attempt_count INTEGER DEFAULT 0,
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		);
 		CREATE INDEX IF NOT EXISTS idx_tracked_issues_status ON tracked_issues(status);
 		CREATE INDEX IF NOT EXISTS idx_tracked_issues_sentry_id ON tracked_issues(sentry_issue_id);
 	`)
-	return err
+	if err != nil {
+		return err
+	}
+
+	// Add columns for existing databases.
+	for _, col := range []string{
+		"ALTER TABLE tracked_issues ADD COLUMN triage_output TEXT DEFAULT ''",
+		"ALTER TABLE tracked_issues ADD COLUMN fix_plan TEXT DEFAULT ''",
+		"ALTER TABLE tracked_issues ADD COLUMN fix_result TEXT DEFAULT ''",
+		"ALTER TABLE tracked_issues ADD COLUMN attempt_count INTEGER DEFAULT 0",
+	} {
+		db.Exec(col) // ignore "duplicate column" errors
+	}
+	return nil
 }
 
 func (s *Store) CreateIssue(ctx context.Context, issue *TrackedIssue) error {
@@ -125,29 +146,47 @@ func (s *Store) UpdateSlackThread(ctx context.Context, sentryIssueID, threadTS s
 	return err
 }
 
+// UpdatePipelineOutputs persists the agent outputs so they survive across
+// regressions and retries.
+func (s *Store) UpdatePipelineOutputs(ctx context.Context, sentryIssueID, triageOutput, fixPlan, fixResult string) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE tracked_issues
+		SET triage_output = ?, fix_plan = ?, fix_result = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE sentry_issue_id = ?
+	`, triageOutput, fixPlan, fixResult, sentryIssueID)
+	return err
+}
+
+// IncrementAttempt bumps the attempt counter for a regressed issue.
+func (s *Store) IncrementAttempt(ctx context.Context, sentryIssueID string) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE tracked_issues SET attempt_count = attempt_count + 1, updated_at = CURRENT_TIMESTAMP
+		WHERE sentry_issue_id = ?
+	`, sentryIssueID)
+	return err
+}
+
+const issueColumns = `id, sentry_issue_id, sentry_project_slug, title, status, pr_number, pr_repo, pr_url,
+	session_id, slack_thread_ts, error_message, stack_trace,
+	triage_output, fix_plan, fix_result, attempt_count, created_at, updated_at`
+
 func (s *Store) GetByIssueID(ctx context.Context, sentryIssueID string) (*TrackedIssue, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, sentry_issue_id, sentry_project_slug, title, status, pr_number, pr_repo, pr_url,
-			session_id, slack_thread_ts, error_message, stack_trace, created_at, updated_at
-		FROM tracked_issues WHERE sentry_issue_id = ?
+		SELECT `+issueColumns+` FROM tracked_issues WHERE sentry_issue_id = ?
 	`, sentryIssueID)
 	return scanIssue(row)
 }
 
 func (s *Store) GetByPR(ctx context.Context, prRepo string, prNumber int) (*TrackedIssue, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, sentry_issue_id, sentry_project_slug, title, status, pr_number, pr_repo, pr_url,
-			session_id, slack_thread_ts, error_message, stack_trace, created_at, updated_at
-		FROM tracked_issues WHERE pr_repo = ? AND pr_number = ?
+		SELECT `+issueColumns+` FROM tracked_issues WHERE pr_repo = ? AND pr_number = ?
 	`, prRepo, prNumber)
 	return scanIssue(row)
 }
 
 func (s *Store) ListByStatus(ctx context.Context, status IssueStatus) ([]*TrackedIssue, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, sentry_issue_id, sentry_project_slug, title, status, pr_number, pr_repo, pr_url,
-			session_id, slack_thread_ts, error_message, stack_trace, created_at, updated_at
-		FROM tracked_issues WHERE status = ? ORDER BY created_at DESC
+		SELECT `+issueColumns+` FROM tracked_issues WHERE status = ? ORDER BY created_at DESC
 	`, status)
 	if err != nil {
 		return nil, err
@@ -167,9 +206,7 @@ func (s *Store) ListByStatus(ctx context.Context, status IssueStatus) ([]*Tracke
 
 func (s *Store) ListAll(ctx context.Context, limit int) ([]*TrackedIssue, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, sentry_issue_id, sentry_project_slug, title, status, pr_number, pr_repo, pr_url,
-			session_id, slack_thread_ts, error_message, stack_trace, created_at, updated_at
-		FROM tracked_issues ORDER BY created_at DESC LIMIT ?
+		SELECT `+issueColumns+` FROM tracked_issues ORDER BY created_at DESC LIMIT ?
 	`, limit)
 	if err != nil {
 		return nil, err
@@ -199,7 +236,9 @@ func scanIssue(row *sql.Row) (*TrackedIssue, error) {
 	i := &TrackedIssue{}
 	err := row.Scan(&i.ID, &i.SentryIssueID, &i.SentryProjectSlug, &i.Title, &i.Status,
 		&i.PRNumber, &i.PRRepo, &i.PRURL, &i.SessionID, &i.SlackThreadTS,
-		&i.ErrorMessage, &i.StackTrace, &i.CreatedAt, &i.UpdatedAt)
+		&i.ErrorMessage, &i.StackTrace,
+		&i.TriageOutput, &i.FixPlan, &i.FixResult, &i.AttemptCount,
+		&i.CreatedAt, &i.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +249,9 @@ func scanIssueRows(rows *sql.Rows) (*TrackedIssue, error) {
 	i := &TrackedIssue{}
 	err := rows.Scan(&i.ID, &i.SentryIssueID, &i.SentryProjectSlug, &i.Title, &i.Status,
 		&i.PRNumber, &i.PRRepo, &i.PRURL, &i.SessionID, &i.SlackThreadTS,
-		&i.ErrorMessage, &i.StackTrace, &i.CreatedAt, &i.UpdatedAt)
+		&i.ErrorMessage, &i.StackTrace,
+		&i.TriageOutput, &i.FixPlan, &i.FixResult, &i.AttemptCount,
+		&i.CreatedAt, &i.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}

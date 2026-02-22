@@ -34,6 +34,9 @@ type Config struct {
 
 	// Sandbox
 	SandboxDir string
+
+	// Behavior
+	SkipPR bool
 }
 
 // Load loads config for serve mode (all services required).

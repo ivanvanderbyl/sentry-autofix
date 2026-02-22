@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/charmbracelet/glamour"
 	"github.com/urfave/cli/v3"
 	"google.golang.org/genai"
 
@@ -72,6 +73,10 @@ Example:
 				Usage:   "GitHub repository name (required unless REPO_MAPPING is set)",
 				Sources: cli.EnvVars("FIX_REPO"),
 			},
+			&cli.BoolFlag{
+				Name:  "skip-pr",
+				Usage: "Skip creating a GitHub pull request",
+			},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			if cmd.Args().Len() < 1 {
@@ -79,9 +84,10 @@ Example:
 			}
 			sentryURL := cmd.Args().First()
 			repo := cmd.String("repo")
+			skipPR := cmd.Bool("skip-pr")
 
 			logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-			return runFix(ctx, logger, sentryURL, repo)
+			return runFix(ctx, logger, sentryURL, repo, skipPR)
 		},
 	}
 }
@@ -132,7 +138,7 @@ func parseSentryURL(rawURL string) (*sentryIssueInfo, error) {
 
 // --- fix command ---
 
-func runFix(ctx context.Context, logger *slog.Logger, sentryURL, repo string) error {
+func runFix(ctx context.Context, logger *slog.Logger, sentryURL, repo string, skipPR bool) error {
 	// Parse the Sentry URL
 	info, err := parseSentryURL(sentryURL)
 	if err != nil {
@@ -222,18 +228,30 @@ func runFix(ctx context.Context, logger *slog.Logger, sentryURL, repo string) er
 	}
 
 	// Create pipeline
+	cfg.SkipPR = skipPR
 	pipeline, err := agentpkg.NewPipeline(cfg, mdl, sentryClient, ghClient, slackClient, store, logger)
 	if err != nil {
 		return fmt.Errorf("creating pipeline: %w", err)
 	}
 
-	// Set up CLI event handler for live output
+	// Set up coloured progress writer for terminal feedback.
+	pipeline.SetProgressWriter(agentpkg.NewProgressWriter())
+
+	// Set up CLI event handler for live output with glamour markdown rendering.
+	renderer, _ := glamour.NewTermRenderer(
+		glamour.WithAutoStyle(),
+		glamour.WithWordWrap(100),
+	)
 	pipeline.SetEventHandler(func(event *adksession.Event) {
 		if event.IsFinalResponse() && event.Content != nil {
 			fmt.Fprintf(os.Stderr, "\n━━━ %s ━━━\n", event.Author)
 			for _, part := range event.Content.Parts {
 				if part.Text != "" {
-					fmt.Println(part.Text)
+					if rendered, err := renderer.Render(part.Text); err == nil {
+						fmt.Print(rendered)
+					} else {
+						fmt.Println(part.Text)
+					}
 				}
 			}
 		}

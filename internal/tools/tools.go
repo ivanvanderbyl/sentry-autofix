@@ -15,6 +15,15 @@ import (
 	"github.com/ivanvanderbyl/sentry-agent/internal/slack"
 )
 
+const maxToolOutputLen = 12000
+
+func truncateOutput(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "\n\n... (output truncated to save context)"
+}
+
 // Dependencies holds all external service clients needed by tools.
 type Dependencies struct {
 	Sentry  *sentry.Client
@@ -95,13 +104,13 @@ func SearchCode(deps *Dependencies) func(tool.Context, SearchCodeInput) (SearchC
 		}
 		maxResults := in.MaxResults
 		if maxResults == 0 {
-			maxResults = 20
+			maxResults = 10
 		}
 		results, err := deps.Sandbox.SearchCode(ctx, in.Query, maxResults)
 		if err != nil {
 			return SearchCodeOutput{}, err
 		}
-		return SearchCodeOutput{Results: results}, nil
+		return SearchCodeOutput{Results: truncateOutput(results, maxToolOutputLen)}, nil
 	}
 }
 
@@ -133,7 +142,7 @@ func SearchCodeGitHub(deps *Dependencies) func(tool.Context, SearchCodeGitHubInp
 			}
 			fmt.Fprintf(&b, "\n")
 		}
-		return SearchCodeGitHubOutput{Results: b.String()}, nil
+		return SearchCodeGitHubOutput{Results: truncateOutput(b.String(), maxToolOutputLen)}, nil
 	}
 }
 
@@ -158,7 +167,7 @@ func ReadFile(deps *Dependencies) func(tool.Context, ReadFileInput) (ReadFileOut
 		if err != nil {
 			return ReadFileOutput{}, err
 		}
-		return ReadFileOutput{Content: content, Path: in.Path}, nil
+		return ReadFileOutput{Content: truncateOutput(content, maxToolOutputLen), Path: in.Path}, nil
 	}
 }
 
@@ -231,7 +240,7 @@ func ReadFileFromRepo(deps *Dependencies) func(tool.Context, ReadFileFromRepoInp
 		if err != nil {
 			return ReadFileOutput{}, fmt.Errorf("decoding file content: %w", err)
 		}
-		return ReadFileOutput{Content: string(content), Path: in.Path}, nil
+		return ReadFileOutput{Content: truncateOutput(string(content), maxToolOutputLen), Path: in.Path}, nil
 	}
 }
 
@@ -280,7 +289,7 @@ func GetDiff(deps *Dependencies) func(tool.Context, GetDiffInput) (GetDiffOutput
 		if err != nil {
 			return GetDiffOutput{}, err
 		}
-		return GetDiffOutput{Diff: diff}, nil
+		return GetDiffOutput{Diff: truncateOutput(diff, maxToolOutputLen)}, nil
 	}
 }
 
@@ -311,6 +320,17 @@ func CreatePR(deps *Dependencies) func(tool.Context, CreatePRInput) (CreatePROut
 		if err != nil {
 			return CreatePROutput{}, err
 		}
+
+		// Persist PR URL in session state for pipeline tracking.
+		_ = ctx.State().Set("pr_url", pr.HTMLURL)
+
+		// Update the database with PR details.
+		if sentryID, err := ctx.State().Get("sentry_issue_id"); err == nil {
+			if id, ok := sentryID.(string); ok && id != "" {
+				_ = deps.Store.UpdatePR(ctx, id, pr.Number, in.Repo, pr.HTMLURL)
+			}
+		}
+
 		return CreatePROutput{PRURL: pr.HTMLURL, PRNumber: pr.Number}, nil
 	}
 }
